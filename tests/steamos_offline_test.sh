@@ -123,6 +123,15 @@ grep -q 'skipped: GE-Proton11-16-x86_64 (needs Steam Linux Runtime app 4183110' 
     ok "Protons for Steam Linux Runtime 4.0 are skipped and named" || fail "skipped Protons: $out"
 [ "$(grep -c 'usable: Proton 10.0' <<< "$out")" = 1 ] && ok "each Steam library is looked at once" || fail "libraries: $out"
 
+# Steam's entry cannot be written (Steam did not close, here shortcuts.vdf is
+# not a file): the game is installed all the same, with how to add it by hand.
+config="$steam/userdata/7/config"
+mv "$config/shortcuts.vdf" "$work/shortcuts.vdf" && mkdir "$config/shortcuts.vdf"
+out="$(bash "$repo/steamos/restreet-offline.sh" "$iso" "$other" 2>&1)" || { echo "$out"; fail "a failed Steam entry ended the script"; }
+grep -q "Add a Non-Steam Game > Browse, pick $other/steam/fifastreet.sh" <<< "$out" && grep -q 'is ready, offline' <<< "$out" &&
+    ok "no Steam entry: the install ends and says how to add it" || fail "Steam entry failure: $out"
+rmdir "$config/shortcuts.vdf" && mv "$work/shortcuts.vdf" "$config/shortcuts.vdf"
+
 # Only Protons for Steam Linux Runtime 4.0: asks for Proton 10.0.
 mv "$proton" "$work/proton-10-away"
 if out="$(bash "$repo/steamos/restreet-offline.sh" "$iso" "$home/Third" 2>&1)"; then fail "ran without a usable Proton"; fi

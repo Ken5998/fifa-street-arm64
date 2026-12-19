@@ -268,6 +268,10 @@ echo "Start script: $dir/steam/fifastreet.sh"
 if [ "${RESTREET_ADD_TO_STEAM:-1}" = 1 ]; then
     step "Adding FIFA Street to Steam"
     mkdir -p "$dir/steam/artwork"
-    python3 "$repo/scripts/add-to-steam.py" "$dir/steam" "$dir/steam/artwork"
+    # Steam keeps its non-Steam games in memory and writes them back when it
+    # closes, so the entry goes in with Steam closed. If Steam does not close,
+    # the game is still installed: say how to add it by hand.
+    python3 "$repo/scripts/add-to-steam.py" "$dir/steam" "$dir/steam/artwork" ||
+        echo "FIFA Street was not added to Steam. Add it yourself: in Steam (Desktop Mode), Add a Game > Add a Non-Steam Game > Browse, pick $dir/steam/fifastreet.sh, and leave Proton off for it (the script runs Proton itself)."
 fi
 echo "FIFA Street (ReStreet $tag) is ready, offline. Play it from Steam; settings: $dir/Linux/restreet-launcher --root '$dir' (online stays off)."
