@@ -18,6 +18,35 @@ This repository is an overlay: patches, scripts and CI only. It never
 contains the game, files extracted from your disc, or the code and binaries
 generated from them, and none may be published here.
 
+## On x86_64 SteamOS handhelds (ROG Ally, Steam Deck), offline
+
+There the simplest way is upstream's own Windows build (ReStreet 2.x, the
+newer graphics engine) through Proton, but its setup asks for an online name
+and server, its Windows window refuses the Z: paths Wine gives Linux folders,
+and its Linux launcher window can hang on SteamOS.
+`steamos/restreet-offline.sh` installs it without any of those windows and
+for offline play only:
+
+```bash
+git clone https://github.com/Ken5998/fifa-street-arm64
+bash fifa-street-arm64/steamos/restreet-offline.sh "/path/to/FIFA Street.iso"
+```
+
+Run it in Desktop Mode from Konsole, with Proton Experimental installed in
+Steam (Library > Tools). It downloads the latest ReStreet release's setup
+(checked against its `.sha256`) and runs its headless install through
+Steam's Proton into `~/Games/ReStreet` (a second argument picks another
+folder; about 12 GB), retrying with the folders as drives R: and S: if the
+setup refuses Z:. Then it puts ReStreet's Linux launcher in
+`~/Games/ReStreet/Linux`, moves `online.json` aside and saves the launcher's
+"Play online" switch off, and adds **FIFA Street** to Steam. The Steam entry
+runs `restreet-launcher --play`, which starts the game through Proton with no
+launcher window, no server, friends or rooms. Run the script again to update
+to a newer ReStreet release. Settings (resolution, Direct3D 12 or Vulkan) are
+in `~/Games/ReStreet/linux-settings.json` and `Binaries/fifastreet.toml`, or
+in the launcher window (`~/Games/ReStreet/Linux/restreet-launcher`) if it
+opens on your system.
+
 ## What is here
 
 | Path | What it does |

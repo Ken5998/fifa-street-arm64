@@ -11,7 +11,7 @@ name: ARM64 build
 # code (scripts/placeholder-codegen.py), which checks that the program and its
 # two guest modules compile and link but does not make a game that runs. The
 # launcher (launcher/) is built on the ARM64 runner too, and its window opened
-# on a virtual screen.
+# on a virtual screen. The SteamOS script (steamos/) is checked on its own.
 
 on:
   # Every branch: work reaches main without pull requests, once this is green.
@@ -134,3 +134,13 @@ jobs:
           HOME="$RUNNER_TEMP/home" xvfb-run -a -s "-screen 0 860x620x24" \
             timeout 10 launcher/target/release/fifastreet-launcher || status=$?
           test "$status" = 124
+
+  # steamos/restreet-offline.sh (upstream's Windows build, offline, on x86_64
+  # SteamOS handhelds) against a stand-in release, Proton and Steam folder.
+  steamos:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+      - name: The offline SteamOS install
+        run: tests/steamos_offline_test.sh
