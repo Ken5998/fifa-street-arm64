@@ -27,6 +27,7 @@
 #                          it is never sent anywhere (default Player)
 #   RESTREET_ADD_TO_STEAM=0   skip the Steam entry
 #
+# Needs Proton 10.0 (or a GE-Proton10) installed in Steam: see "Proton" below.
 # Run it in Desktop Mode, from Konsole. Running it again repairs or updates the
 # install with the newest setup; saves and settings are kept by the setup.
 set -euo pipefail
@@ -69,11 +70,16 @@ if [ -f "$steam/steamapps/libraryfolders.vdf" ]; then
         if [ -d "$library/steamapps" ]; then libraries+=("$library"); fi
     done < <(sed -n 's/^[[:space:]]*"path"[[:space:]]*"\(.*\)"[[:space:]]*$/\1/p' "$steam/steamapps/libraryfolders.vdf")
 fi
-# The Proton builds installed, best first as ReStreet's launcher ranks them:
-# CachyOS, GE, Experimental, then Valve's numbered ones, newest first.
+# The Proton builds installed. ReStreet's launcher, which starts the game,
+# runs Proton inside Steam Linux Runtime 3.0 "sniper" (app 1628350), so only a
+# Proton whose toolmanifest.vdf asks for that runtime works: Proton 10.0, a
+# GE-Proton10 and older. Proton 11 and the current Experimental, and
+# GE-Proton11, ask for Steam Linux Runtime 4.0 (app 4183110) and fail in sniper
+# (GE-Proton11's protonfixes needs a newer Python than sniper has).
 # (Each test is an if: a plain `test && print` failing on the last folder
 # would fail the whole pipeline under pipefail, and end the script silently.)
-pick_proton() {
+SNIPER_APPID=1628350
+installed_protons() {
     local tool base
     for tool in "$steam"/compatibilitytools.d/*/ /usr/share/steam/compatibilitytools.d/*/; do
         if [ -f "$tool/proton" ]; then printf '%s\n' "${tool%/}"; fi
@@ -85,15 +91,33 @@ pick_proton() {
     done
     return 0
 } 2>/dev/null
+runtime_of() {  # the Steam Linux Runtime app a Proton asks for (empty: none named)
+    sed -n 's/.*"require_tool_appid"[[:space:]]*"\([0-9]*\)".*/\1/p' "$1/toolmanifest.vdf" 2>/dev/null | head -1
+    return 0
+}
 proton="${RESTREET_PROTON:-}"
 if [ -z "$proton" ]; then
-    proton="$(pick_proton | awk '{
-        n = tolower($0); sub(/.*\//, "", n)
-        rank = n ~ /cachyos/ ? 0 : n ~ /ge-proton|proton-ge/ ? 1 : n ~ /experimental/ ? 2 : 3
-        print rank "\t" $0 }' | sort -t$'\t' -k1,1n -k2,2Vr | head -1 | cut -f2 || true)"
+    compatible=()
+    while IFS= read -r tool; do
+        runtime="$(runtime_of "$tool")"
+        if [ -z "$runtime" ] || [ "$runtime" = "$SNIPER_APPID" ]; then
+            compatible+=("$tool")
+            echo "  usable: $(basename "$tool")"
+        else
+            echo "  skipped: $(basename "$tool") (needs Steam Linux Runtime app $runtime, ReStreet's launcher uses sniper)"
+        fi
+    done < <(installed_protons)
+    # Best first: Valve's Proton (Experimental while it is still a 10, then
+    # the numbered ones), then GE, then the rest; newest first in each.
+    if [ ${#compatible[@]} -gt 0 ]; then
+        proton="$(printf '%s\n' "${compatible[@]}" | awk '{
+            n = tolower($0); sub(/.*\//, "", n)
+            rank = n ~ /experimental/ ? 0 : n ~ /^proton [0-9]/ ? 1 : n ~ /ge-proton|proton-ge/ ? 2 : 3
+            print rank "\t" $0 }' | sort -t$'\t' -k1,1n -k2,2Vr | head -1 | cut -f2 || true)"
+    fi
 fi
 [ -n "$proton" ] && [ -f "$proton/proton" ] ||
-    fail "Proton was not found: in Steam, install \"Proton Experimental\" (Library > Tools) and run this again"
+    fail "no Proton that works with ReStreet's launcher is installed: in Steam, open the Library, show Tools, install \"Proton 10.0\" and run this again (Proton 11, Experimental and GE-Proton11 need a newer runtime than the launcher uses)"
 echo "Proton: $proton"
 sniper=""
 for base in "${libraries[@]}"; do

@@ -32,8 +32,11 @@ git clone https://github.com/Ken5998/fifa-street-arm64
 bash fifa-street-arm64/steamos/restreet-offline.sh "/path/to/FIFA Street.iso"
 ```
 
-Run it in Desktop Mode from Konsole, with Proton Experimental installed in
-Steam (Library > Tools). It downloads the latest ReStreet release's setup
+Run it in Desktop Mode from Konsole, with **Proton 10.0** installed in Steam
+(Library > Tools). ReStreet's launcher runs Proton inside Steam Linux Runtime
+3.0 (sniper); Proton 11, the current Experimental and GE-Proton11 ask for
+Steam Linux Runtime 4.0 and do not start there, so the script skips them (a
+GE-Proton10 works too). It downloads the latest ReStreet release's setup
 (checked against its `.sha256`) and runs its headless install through
 Steam's Proton into `~/Games/ReStreet` (a second argument picks another
 folder; about 12 GB), retrying with the folders as drives R: and S: if the

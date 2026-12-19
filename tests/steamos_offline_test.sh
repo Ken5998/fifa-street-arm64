@@ -36,9 +36,20 @@ cat > "$steam/steamapps/libraryfolders.vdf" <<VDF
 	}
 }
 VDF
+# Proton 11, Experimental and GE-Proton11 ask for Steam Linux Runtime 4.0,
+# which ReStreet's launcher does not use: never run. Proton 10.0 asks for sniper.
+manifest() { printf '"manifest"\n{\n  "version" "2"\n  "commandline" "/proton %%verb%%"\n  "require_tool_appid" "%s"\n}\n' "$1"; }
+for tool in "$steam/steamapps/common/Proton - Experimental" "$steam/steamapps/common/Proton 11.0" \
+        "$steam/compatibilitytools.d/GE-Proton11-16-x86_64"; do
+    mkdir -p "$tool"
+    manifest 4183110 > "$tool/toolmanifest.vdf"
+    printf '#!/usr/bin/env bash\necho "%s must not run" >&2\nexit 99\n' "$(basename "$tool")" > "$tool/proton"
+    chmod +x "$tool/proton"
+done
 # Proton: "proton waitforexitandrun SETUP --iso-install-test ISO DIR NAME" with Windows paths.
-proton="$steam/steamapps/common/Proton - Experimental"
+proton="$steam/steamapps/common/Proton 10.0"
 mkdir -p "$proton"
+manifest 1628350 > "$proton/toolmanifest.vdf"
 cat > "$proton/proton" <<'PROTON'
 #!/usr/bin/env bash
 [ "$1" = waitforexitandrun ] || exit 2
@@ -91,7 +102,7 @@ grep -qF -- "Z:${iso//\//\\} Z:${dir//\//\\} Player" "$prefix/setup-calls" && ok
 [ -L "$prefix/pfx" ] && ok "the prefix has pfx pointing at itself" || fail "pfx"
 [ ! -e "$dir/online.json" ] && [ ! -e "$dir/Binaries/online.json" ] && [ -f "$dir/online.json.offline" ] &&
     ok "online.json moved aside" || fail "online.json: $(ls "$dir" "$dir/Binaries")"
-python3 -c 'import json, sys; s = json.load(open(sys.argv[1])); assert s["toggles"]["onlineMode"] is False and s["proton"].endswith("Experimental"), s' \
+python3 -c 'import json, sys; s = json.load(open(sys.argv[1])); assert s["toggles"]["onlineMode"] is False and s["proton"].endswith("Proton 10.0"), s' \
     "$dir/linux-settings.json" && ok "Play online saved off, with the Proton used" || fail "settings: $(cat "$dir/linux-settings.json")"
 [ -x "$dir/Linux/restreet-launcher" ] && ok "the Linux launcher is in DIR/Linux" || fail "launcher"
 [ "$("$dir/steam/fifastreet.sh" -x)" = "launcher --root $dir --play -x" ] && ok "the start script plays through the launcher" ||
@@ -106,4 +117,11 @@ out="$(FAKE_REFUSE_Z=1 RESTREET_ADD_TO_STEAM=0 bash "$repo/steamos/restreet-offl
 [ -f "$other/Binaries/fifastreet.exe" ] && grep -qF 'R:\FIFA Street (USA).iso S:\ReStreet Player' "$prefix/setup-calls" &&
     [ "$(readlink "$prefix/dosdevices/s:")" = "$home/Other Games" ] && ok "Z: refused: installs through R: and S:" ||
     fail "retry: $out $(cat "$prefix/setup-calls")"
+grep -q 'skipped: GE-Proton11-16-x86_64 (needs Steam Linux Runtime app 4183110' <<< "$out" &&
+    ok "Protons for Steam Linux Runtime 4.0 are skipped and named" || fail "skipped Protons: $out"
+
+# Only Protons for Steam Linux Runtime 4.0: asks for Proton 10.0.
+mv "$proton" "$work/proton-10-away"
+if out="$(bash "$repo/steamos/restreet-offline.sh" "$iso" "$home/Third" 2>&1)"; then fail "ran without a usable Proton"; fi
+grep -q 'install "Proton 10.0"' <<< "$out" && ok "without a usable Proton it asks for Proton 10.0" || fail "no Proton: $out"
 echo "all checks passed"
