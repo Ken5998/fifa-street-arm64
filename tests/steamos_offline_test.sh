@@ -19,6 +19,23 @@ ok() { echo "ok   $*"; }
 home="$work/home"
 steam="$home/.local/share/Steam"
 mkdir -p "$steam/steamapps/common" "$steam/userdata/7/config" "$work/release" "$work/discs"
+# As on a Steam Deck: other tools and games beside Proton, and a library on an
+# SD card that is not there now.
+mkdir -p "$steam/steamapps/common/Steamworks Shared" "$steam/steamapps/common/SteamLinuxRuntime_sniper" \
+    "$steam/compatibilitytools.d/not-a-proton"
+cat > "$steam/steamapps/libraryfolders.vdf" <<VDF
+"libraryfolders"
+{
+	"0"
+	{
+		"path"		"$steam"
+	}
+	"1"
+	{
+		"path"		"/run/media/mmcblk0p1"
+	}
+}
+VDF
 # Proton: "proton waitforexitandrun SETUP --iso-install-test ISO DIR NAME" with Windows paths.
 proton="$steam/steamapps/common/Proton - Experimental"
 mkdir -p "$proton"

@@ -41,6 +41,8 @@ RELEASE_API="${RESTREET_RELEASE_API:-https://api.github.com/repos/samuelit0davil
 
 step() { echo "==> $*"; }
 fail() { echo "error: $*" >&2; exit 1; }
+# A command that fails where nothing checks it ends the script: say where.
+trap 'status=$?; echo "error: stopped at line $LINENO (exit status $status): $BASH_COMMAND" >&2' ERR
 
 [ "$(uname -m)" = x86_64 ] || fail "ReStreet is a Windows x86_64 game run through Proton: this is for x86_64 handhelds (on ARM64 use this repository's native port)"
 [ -f "$iso" ] || fail "$iso is not a file"
@@ -64,28 +66,31 @@ done
 libraries=("$steam")
 if [ -f "$steam/steamapps/libraryfolders.vdf" ]; then
     while IFS= read -r library; do
-        [ -d "$library/steamapps" ] && libraries+=("$library")
+        if [ -d "$library/steamapps" ]; then libraries+=("$library"); fi
     done < <(sed -n 's/^[[:space:]]*"path"[[:space:]]*"\(.*\)"[[:space:]]*$/\1/p' "$steam/steamapps/libraryfolders.vdf")
 fi
 # The Proton builds installed, best first as ReStreet's launcher ranks them:
 # CachyOS, GE, Experimental, then Valve's numbered ones, newest first.
+# (Each test is an if: a plain `test && print` failing on the last folder
+# would fail the whole pipeline under pipefail, and end the script silently.)
 pick_proton() {
-    local tool base rank
+    local tool base
     for tool in "$steam"/compatibilitytools.d/*/ /usr/share/steam/compatibilitytools.d/*/; do
-        [ -f "$tool/proton" ] && printf '%s\n' "${tool%/}"
+        if [ -f "$tool/proton" ]; then printf '%s\n' "${tool%/}"; fi
     done
     for base in "${libraries[@]}"; do
         for tool in "$base"/steamapps/common/*/; do
-            [ -f "$tool/proton" ] && printf '%s\n' "${tool%/}"
+            if [ -f "$tool/proton" ]; then printf '%s\n' "${tool%/}"; fi
         done
     done
+    return 0
 } 2>/dev/null
 proton="${RESTREET_PROTON:-}"
 if [ -z "$proton" ]; then
     proton="$(pick_proton | awk '{
         n = tolower($0); sub(/.*\//, "", n)
         rank = n ~ /cachyos/ ? 0 : n ~ /ge-proton|proton-ge/ ? 1 : n ~ /experimental/ ? 2 : 3
-        print rank "\t" $0 }' | sort -t$'\t' -k1,1n -k2,2Vr | head -1 | cut -f2)"
+        print rank "\t" $0 }' | sort -t$'\t' -k1,1n -k2,2Vr | head -1 | cut -f2 || true)"
 fi
 [ -n "$proton" ] && [ -f "$proton/proton" ] ||
     fail "Proton was not found: in Steam, install \"Proton Experimental\" (Library > Tools) and run this again"
