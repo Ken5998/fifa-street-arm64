@@ -66,8 +66,12 @@ done
 [ -n "$steam" ] || fail "Steam is not set up for this user: start it and sign in once"
 libraries=("$steam")
 if [ -f "$steam/steamapps/libraryfolders.vdf" ]; then
+    # (Steam's own folder is listed there too: each library once.)
     while IFS= read -r library; do
-        if [ -d "$library/steamapps" ]; then libraries+=("$library"); fi
+        if [ -d "$library/steamapps" ]; then
+            library="$(cd "$library" && pwd -P)"
+            case " ${libraries[*]} " in *" $library "*) ;; *) libraries+=("$library") ;; esac
+        fi
     done < <(sed -n 's/^[[:space:]]*"path"[[:space:]]*"\(.*\)"[[:space:]]*$/\1/p' "$steam/steamapps/libraryfolders.vdf")
 fi
 # The Proton builds installed. ReStreet's launcher, which starts the game,
@@ -173,10 +177,13 @@ fi
 
 # The headless install writes "[NN%] step" lines to <DIR>.iso-install-test.log
 # and ends with OK or "ERROR: ...". It gets Windows paths: first Wine's Z:
-# (the whole file system), as ReStreet's Linux launcher passes them; if the
-# setup refuses those (Z: is SteamOS's small read-only root to Windows, which
-# also fails its free space check), the disc's and the install's folders as
-# drives of their own, R: and S:.
+# (the whole file system), as ReStreet's Linux launcher passes them. The setup
+# checks the free space of the path's drive, and Z: is "/": on SteamOS that is
+# the small system partition, so the check fails ("Not enough free space on
+# that drive"). Then the disc's and the install's folders become drives of
+# their own, R: and W:, whose free space is the home partition's. (Not S: or
+# T:: Proton deletes those two at every start, unless a Steam game asks for
+# them.)
 log="$dir.iso-install-test.log"
 install() {
     local iso_win="$1" dir_win="$2" pid status last
@@ -194,6 +201,7 @@ install() {
         ERROR:*) echo "The setup stopped: ${last#ERROR:}"; return 1 ;;
     esac
     [ -f "$dir/Binaries/fifastreet.exe" ] && [ -f "$dir/Game/default.xex" -o -f "$dir/GameData/default.xex" ] && return 0
+    [ -f "$log" ] || echo "The setup wrote no log: it did not find the folder $dir_win"
     echo "The setup ended without installing the game (exit status $status; Proton's output: $cache/setup-output.log)"
     return 1
 }
@@ -201,10 +209,10 @@ windows_path() { printf '%s' "$1" | sed 's#/#\\#g'; }
 step "Installing ReStreet from your disc with the setup (5 to 15 minutes)"
 if ! install "Z:$(windows_path "$iso")" "Z:$(windows_path "$dir")"; then
     [ -d "$prefix/dosdevices" ] || fail "Proton did not start the setup: see $cache/setup-output.log"
-    step "Trying again with the folders as drives R: and S:"
+    step "Trying again with the folders as drives R: and W:"
     ln -sfn "$(dirname "$iso")" "$prefix/dosdevices/r:"
-    ln -sfn "$(dirname "$dir")" "$prefix/dosdevices/s:"
-    install "R:\\$(basename "$iso")" "S:\\$(basename "$dir")" ||
+    ln -sfn "$(dirname "$dir")" "$prefix/dosdevices/w:"
+    install "R:\\$(basename "$iso")" "W:\\$(basename "$dir")" ||
         fail "the setup could not install ReStreet: see $log and $cache/setup-output.log"
 fi
 

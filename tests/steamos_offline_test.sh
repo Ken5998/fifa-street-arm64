@@ -3,8 +3,8 @@
 # stand-in setup and Linux launcher served as file:// URLs), a stand-in Proton
 # whose `proton` plays the setup's headless install, a fake disc and a made-up
 # Steam folder, then checks the install, online off, the start script and
-# the Steam entry. A second run checks the retry with drives R: and S: when
-# the setup refuses Z: paths.
+# the Steam entry. A second run checks the retry with drives R: and W: when
+# the setup refuses Z: paths (Proton deletes S: and T: at every start).
 #
 #   tests/steamos_offline_test.sh
 set -euo pipefail
@@ -58,6 +58,8 @@ setup="$1"; shift
 [ "$1" = --iso-install-test ] || exit 3
 prefix="$STEAM_COMPAT_DATA_PATH"
 mkdir -p "$prefix/dosdevices"
+# As Proton does when no Steam game asks for them.
+rm -f "$prefix/dosdevices/s:" "$prefix/dosdevices/t:"
 echo "$@" >> "$prefix/setup-calls"
 unix() {  # Z:\a\b -> /a/b; R:\x -> dosdevices/r:/x
     local p="${1//\\//}" letter
@@ -110,15 +112,16 @@ python3 -c 'import json, sys; s = json.load(open(sys.argv[1])); assert s["toggle
 grep -qaF "$dir/steam/fifastreet.sh" "$steam/userdata/7/config/shortcuts.vdf" && ok "FIFA Street is in Steam" || fail "Steam entry"
 grep -q '\[100%\] Done' <<< "$out" && ok "the setup's progress is shown" || fail "progress: $out"
 
-# The setup refuses Z: paths: the folders become drives R: and S:.
+# The setup refuses Z: paths: the folders become drives R: and W:.
 other="$home/Other Games/ReStreet"
 out="$(FAKE_REFUSE_Z=1 RESTREET_ADD_TO_STEAM=0 bash "$repo/steamos/restreet-offline.sh" "$iso" "$other" 2>&1)" ||
     { echo "$out"; fail "the retry"; }
-[ -f "$other/Binaries/fifastreet.exe" ] && grep -qF 'R:\FIFA Street (USA).iso S:\ReStreet Player' "$prefix/setup-calls" &&
-    [ "$(readlink "$prefix/dosdevices/s:")" = "$home/Other Games" ] && ok "Z: refused: installs through R: and S:" ||
+[ -f "$other/Binaries/fifastreet.exe" ] && grep -qF 'R:\FIFA Street (USA).iso W:\ReStreet Player' "$prefix/setup-calls" &&
+    [ "$(readlink "$prefix/dosdevices/w:")" = "$home/Other Games" ] && ok "Z: refused: installs through R: and W:" ||
     fail "retry: $out $(cat "$prefix/setup-calls")"
 grep -q 'skipped: GE-Proton11-16-x86_64 (needs Steam Linux Runtime app 4183110' <<< "$out" &&
     ok "Protons for Steam Linux Runtime 4.0 are skipped and named" || fail "skipped Protons: $out"
+[ "$(grep -c 'usable: Proton 10.0' <<< "$out")" = 1 ] && ok "each Steam library is looked at once" || fail "libraries: $out"
 
 # Only Protons for Steam Linux Runtime 4.0: asks for Proton 10.0.
 mv "$proton" "$work/proton-10-away"

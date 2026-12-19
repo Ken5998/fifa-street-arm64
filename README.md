@@ -39,7 +39,7 @@ Steam Linux Runtime 4.0 and do not start there, so the script skips them (a
 GE-Proton10 works too). It downloads the latest ReStreet release's setup
 (checked against its `.sha256`) and runs its headless install through
 Steam's Proton into `~/Games/ReStreet` (a second argument picks another
-folder; about 12 GB), retrying with the folders as drives R: and S: if the
+folder; about 12 GB), retrying with the folders as drives R: and W: if the
 setup refuses Z:. Then it puts ReStreet's Linux launcher in
 `~/Games/ReStreet/Linux`, moves `online.json` aside and saves the launcher's
 "Play online" switch off, and adds **FIFA Street** to Steam. The Steam entry
