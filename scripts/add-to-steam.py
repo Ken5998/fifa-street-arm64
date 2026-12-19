@@ -87,14 +87,15 @@ def steam_roots(home: Path) -> list[Path]:
     return roots
 
 
-def steam_running() -> bool:
-    """Whether a Steam client process of this user runs: ArmadaOS's ARM64
+def steam_pids() -> set[int]:
+    """The Steam client processes of this user: ArmadaOS's ARM64
     client (steamrtarm64/steam), the x86 one under FEX (ubuntu12_32/steam) or
     its helpers. Told by the executable rather than the command line, which
     can be relative (./steam) after Steam restarts itself: a Steam that was
     missed keeps its own copy of the library and writes it back later,
     without the game."""
     names = {"steam", "steamwebhelper", "steamservice"}
+    pids = set()
     for proc in Path("/proc").iterdir():
         if not proc.name.isdigit() or int(proc.name) == os.getpid():
             continue
@@ -105,27 +106,43 @@ def steam_running() -> bool:
             command = (proc / "cmdline").read_bytes().split(b"\0")[:2]
         except OSError:
             continue
-        if Path(exe).name in names:
-            return True
         # FEX runs the x86 client: the executable is FEX, the client is in argv.
-        if any(part.endswith((b"/steamrtarm64/steam", b"/ubuntu12_32/steam")) for part in command):
-            return True
-    return False
+        if Path(exe).name in names or any(part.endswith((b"/steamrtarm64/steam", b"/ubuntu12_32/steam"))
+                                          for part in command):
+            pids.add(int(proc.name))
+    return pids
+
+
+def steam_running() -> bool:
+    return bool(steam_pids())
+
+
+def alive(pid: int) -> bool:
+    """Whether a process still runs (an ended one waiting for its parent
+    does not)."""
+    try:
+        return Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[0] != "Z"
+    except (OSError, IndexError):
+        return False
 
 
 def close_steam() -> bool:
-    """Closes a running Steam; True when it was running."""
-    if not steam_running():
+    """Closes a running Steam; True when it was running. Waits for the
+    processes that ran when it was asked to close, not for no Steam at all:
+    in SteamOS's Game Mode the session starts a new Steam right away. That
+    one reads the library seconds later, after the entry is written."""
+    pids = steam_pids()
+    if not pids:
         return False
     if not shutil.which("steam"):
         sys.exit("error: Steam is running: close it and run this again")
     print("Closing Steam, so it keeps the new entry (it starts again afterwards)")
     subprocess.run(["steam", "-shutdown"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     deadline = time.monotonic() + 90
-    while steam_running():
+    while any(alive(pid) for pid in pids):
         if time.monotonic() > deadline:
             sys.exit("error: Steam did not close: close it and run this again")
-        time.sleep(1)
+        time.sleep(0.2)
     return True
 
 
@@ -231,7 +248,8 @@ def main(argv: list[str]) -> int:
     try:
         accounts = add(home, dist, artwork)
     finally:
-        if restart:
+        # (Not when it started again by itself, as in Game Mode.)
+        if restart and not steam_running():
             subprocess.Popen(["steam"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                              start_new_session=True)
     if not accounts:

@@ -3,13 +3,20 @@
 is added next to the existing ones, a second run replaces it instead of
 adding another (keeping launch options set in Steam), the artwork lands in
 the grid folder under the shortcut's app id, and a run with nothing new to
-write leaves Steam alone. Steam itself is never started or closed here.
+write leaves Steam alone. Steam itself is never started or closed here:
+a stand-in (a copy of sleep named steam) checks that closing waits for the
+Steam that ran, not for no Steam at all (SteamOS's Game Mode starts a new
+one right away).
 
     python3 tests/add_to_steam_test.py
 """
 import importlib.util
+import os
+import shutil
 import struct
+import subprocess
 import sys
+import time
 import tempfile
 import zlib
 from pathlib import Path
@@ -79,6 +86,37 @@ with tempfile.TemporaryDirectory() as temporary:
           and entries[1]["LastPlayTime"] == 1760000000, "replacing the entry keeps what Steam set on it")
     check((grid / f"{expected}_hero.png").read_bytes() == b"a new hero", "and writes the new image")
     check(steam.up_to_date(home, dist, artwork), "after which there is nothing to do again")
+
+# Game Mode: "steam -shutdown" ends the running Steam and the session starts
+# a new one at once. Closing must return once the old one is gone.
+with tempfile.TemporaryDirectory() as temporary:
+    root = Path(temporary)
+    client = root / "Steam/ubuntu12_32/steam"
+    client.parent.mkdir(parents=True)
+    shutil.copy(shutil.which("sleep"), client)
+    old = subprocess.Popen([str(client), "300"])
+    newpid = root / "new.pid"
+    (root / "bin").mkdir()
+    (root / "bin/steam").write_text(f"""#!/bin/sh
+[ "$1" = -shutdown ] || exit 2
+kill {old.pid}
+'{client}' 300 > /dev/null 2>&1 < /dev/null &
+echo $! > '{newpid}'
+""")
+    (root / "bin/steam").chmod(0o755)
+    os.environ["PATH"] = f"{root / 'bin'}:{os.environ['PATH']}"
+    check(old.pid in steam.steam_pids(), "a client named steam counts as Steam")
+    started = time.monotonic()
+    closed = steam.close_steam()
+    old.wait()
+    check(closed and time.monotonic() - started < 10, "closing waits only for the Steam that ran")
+    for _ in range(50):
+        if newpid.exists() and newpid.read_text().strip():
+            break
+        time.sleep(0.1)
+    new_steam = int(newpid.read_text())
+    check(steam.steam_running(), "the Steam the session started again is seen (so it is not started twice)")
+    os.kill(new_steam, 15)
 
 print("all checks passed" if not failures else "SOME CHECKS FAILED")
 sys.exit(1 if failures else 0)
