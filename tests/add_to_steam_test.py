@@ -133,12 +133,13 @@ with tempfile.TemporaryDirectory() as temporary:
             expression = message["params"]["expression"]
             arguments = json.loads(expression[expression.rindex("})(") + 3:-1])
             calls.append(arguments)
-            if arguments["keep"] in live:
-                value = {"appid": arguments["keep"], "added": False}
-            else:
-                live.difference_update(arguments["remove"])
-                live.add(3123456789)
-                value = {"appid": 3123456789, "added": True}
+            appid = next((i for i in arguments["ids"] if i in live), None)
+            live.difference_update(i for i in arguments["ids"] if i != appid)
+            added = appid is None
+            if added:
+                appid = 3123456789
+                live.add(appid)
+            value = {"appid": appid, "added": added}
             reply = json.dumps({"id": message["id"], "result": {"result": {"type": "object", "value": value}}}).encode()
             connection.sendall(bytes([0x81, 126]) + struct.pack(">H", len(reply)) + reply)
 
@@ -158,22 +159,29 @@ with tempfile.TemporaryDirectory() as temporary:
     steam.CEF = f"http://127.0.0.1:{port}"
     os.environ["HOME"] = str(home)
     live.add(expected)  # the entry written to shortcuts.vdf above is in Steam
-    printed = io.StringIO()
-    with contextlib.redirect_stdout(printed):
-        steam.main(["add-to-steam.py", str(dist), str(artwork)])
+
+    def run() -> str:
+        printed = io.StringIO()
+        with contextlib.redirect_stdout(printed):
+            steam.main(["add-to-steam.py", str(dist), str(artwork)])
+        return printed.getvalue()
+    out = run()
     first_call = calls[-1] if calls else {}
-    check("no restart needed" in printed.getvalue() and live == {3123456789},
-          "with Decky's port the entry goes in through Steam, replacing the earlier one")
+    check("entry updated" in out and live == {expected},
+          "with Decky's port the entry Steam has is updated in place (what was set on it stays)")
     check(first_call.get("exe") == str(dist.resolve() / "fifastreet.sh") and first_call.get("dir") == str(dist.resolve())
-          and first_call.get("options") == "IR3_SHADER_DEBUG= %command%" and expected in first_call.get("remove", [])
+          and first_call.get("ids") == [expected] and first_call.get("newArt") is True
           and sorted(kind for _, kind in first_call.get("art", [])) == [0, 1, 2, 3],
-          "with its folder, launch options and four images")
-    check(json.loads((dist / ".steam-entry.json").read_text())["appid"] == 3123456789, "the id Steam gave is kept")
-    printed = io.StringIO()
-    with contextlib.redirect_stdout(printed):
-        steam.main(["add-to-steam.py", str(dist), str(artwork)])
-    check("already in Steam" in printed.getvalue() and calls[-1]["keep"] == 3123456789,
-          "a second run keeps the entry")
+          "with its folder and four images")
+    check(json.loads((dist / ".steam-entry.json").read_text())["appid"] == expected, "its id is kept")
+    out = run()
+    check("entry updated" in out and calls[-1]["ids"][0] == expected and calls[-1]["newArt"] is False,
+          "a second run finds it by that id, with no images to send again")
+    live.clear()  # removed in Steam
+    out = run()
+    check("no restart needed" in out and live == {3123456789} and calls[-1]["options"] == "IR3_SHADER_DEBUG= %command%",
+          "once removed in Steam, it is added again, with the launch options it had")
+    check(json.loads((dist / ".steam-entry.json").read_text())["appid"] == 3123456789, "and the new id is kept")
     server.close()
 
 # Game Mode: "steam -shutdown" ends the running Steam and the session starts

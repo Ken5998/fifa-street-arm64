@@ -248,8 +248,11 @@ CEF = os.environ.get("ADD_TO_STEAM_CEF", "http://127.0.0.1:8080")
 SHARED_CONTEXTS = ("SharedJSContext", "Steam Shared Context presented by Valve™", "Steam", "SP")
 # SetCustomArtworkForApp's kinds for our images.
 ART_KINDS = (("capsule.png", 0), ("hero.png", 1), ("logo.png", 2), ("wide.png", 3))
-# Where the app id Steam gave the entry is kept, beside fifastreet.sh.
+# Where the app id Steam gave the entry is kept, beside the start script.
 RECORD = ".steam-entry.json"
+SCRIPT = "fifastreet.sh"
+# New images replace the ones on the entry (ours are the only ones it gets).
+NEW_ART_REPLACES = True
 
 
 def steam_page() -> "str | None":
@@ -345,40 +348,46 @@ def evaluate(page: str, expression: str, timeout: float = 30):
             return result.get("result", {}).get("value")
 
 
-# Adds the entry through SteamClient, as a Decky plugin does: an entry with
-# the recorded id that is still there and unchanged is kept; earlier ones are
-# replaced, keeping their launch options.
+# Adds the entry through SteamClient, as a Decky plugin does. An entry of
+# ours that Steam already has (the id recorded at the last run, or one in
+# shortcuts.vdf) is updated in place, so what was set on it in Steam (launch
+# options, collections, play time, artwork) stays; others of ours are removed.
 ADD_JS = """(async (a) => {
   const apps = SteamClient.Apps, store = window.appStore;
   const there = (id) => !!(id && store && store.GetAppOverviewByAppID(id));
-  if (a.keep && there(a.keep)) return { appid: a.keep, added: false };
-  for (const id of a.remove) if (there(id)) apps.RemoveShortcut(id);
-  const appid = await apps.AddShortcut(a.name, a.exe, a.dir, "");
-  if (!appid) throw new Error("Steam did not add the game");
+  let appid = a.ids.find(there), added = false;
+  for (const id of a.ids) if (id !== appid && there(id)) apps.RemoveShortcut(id);
+  if (!appid) {
+    appid = await apps.AddShortcut(a.name, a.exe, a.dir, "");
+    if (!appid) throw new Error("Steam did not add the game");
+    added = true;
+    if (a.options && typeof apps.SetAppLaunchOptions === "function") apps.SetAppLaunchOptions(appid, a.options);
+  }
   apps.SetShortcutName(appid, a.name);
   apps.SetShortcutExe(appid, '"' + a.exe + '"');
   apps.SetShortcutStartDir(appid, '"' + a.dir + '"');
-  if (a.options && typeof apps.SetAppLaunchOptions === "function") apps.SetAppLaunchOptions(appid, a.options);
-  for (const [data, kind] of a.art) {
-    try { await apps.SetCustomArtworkForApp(appid, data, "png", kind); } catch (e) { /* artwork is a nicety */ }
+  if (added || a.newArt) {
+    for (const [data, kind] of a.art) {
+      try { await apps.SetCustomArtworkForApp(appid, data, "png", kind); } catch (e) { /* artwork is a nicety */ }
+    }
   }
-  return { appid, added: true };
+  return { appid, added };
 })(%s)"""
 
 
 def add_through_steam(page: str, home: Path, dist: Path, artwork: Path) -> bool:
-    """Adds (or keeps) the entry through Steam; True when it was added."""
-    exe = dist / "fifastreet.sh"
+    """Adds or updates the entry through Steam; True when it was added."""
+    exe = dist / SCRIPT
     images = [(artwork / source, kind) for source, kind in ART_KINDS if (artwork / source).is_file()]
-    stamp = hashlib.sha256(str(exe).encode() + b"".join(path.read_bytes() for path, _ in images)).hexdigest()
+    stamp = hashlib.sha256(b"".join(path.read_bytes() for path, _ in images)).hexdigest()
     record = dist / RECORD
     try:
         recorded = json.loads(record.read_text())
     except (OSError, ValueError):
         recorded = {}
-    remove, options = set(), ""
+    ids, options = [], ""
     if isinstance(recorded.get("appid"), int):
-        remove.add(recorded["appid"])
+        ids.append(recorded["appid"])
     for config in accounts_configs(home):
         try:
             entries = parse_vdf((config / "shortcuts.vdf").read_bytes())[0].get("shortcuts", {}).values()
@@ -386,12 +395,11 @@ def add_through_steam(page: str, home: Path, dist: Path, artwork: Path) -> bool:
             continue
         for entry in entries:
             if isinstance(entry, dict) and is_ours(entry, f'"{exe}"'):
-                if isinstance(field(entry, "appid"), int):
-                    remove.add(field(entry, "appid") & 0xFFFFFFFF)
+                if isinstance(field(entry, "appid"), int) and field(entry, "appid") & 0xFFFFFFFF not in ids:
+                    ids.append(field(entry, "appid") & 0xFFFFFFFF)
                 options = options or field(entry, "LaunchOptions") or ""
-    keep = recorded.get("appid") if recorded.get("stamp") == stamp else None
-    arguments = {"name": NAME, "exe": str(exe), "dir": str(dist), "options": options, "keep": keep,
-                 "remove": sorted(remove),
+    arguments = {"name": NAME, "exe": str(exe), "dir": str(dist), "options": options, "ids": ids,
+                 "newArt": NEW_ART_REPLACES and recorded.get("stamp") != stamp,
                  "art": [[base64.b64encode(path.read_bytes()).decode(), kind] for path, kind in images]}
     result = evaluate(page, ADD_JS % json.dumps(arguments))
     if not isinstance(result, dict) or not isinstance(result.get("appid"), int):
@@ -414,7 +422,7 @@ def main(argv: list[str]) -> int:
     if page:
         try:
             added = add_through_steam(page, home, dist, artwork)
-            print(f"Added {NAME} to Steam, no restart needed" if added else f"{NAME} is already in Steam")
+            print(f"Added {NAME} to Steam, no restart needed" if added else f"{NAME} is in Steam (entry updated)")
             return 0
         except (OSError, RuntimeError, ValueError) as error:
             print(f"Could not add {NAME} through Steam ({error}): writing Steam's files instead")
