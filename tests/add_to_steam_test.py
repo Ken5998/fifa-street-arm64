@@ -6,18 +6,26 @@ the grid folder under the shortcut's app id, and a run with nothing new to
 write leaves Steam alone. Steam itself is never started or closed here:
 a stand-in (a copy of sleep named steam) checks that closing waits for the
 Steam that ran, not for no Steam at all (SteamOS's Game Mode starts a new
-one right away).
+one right away). A stand-in for Steam's debugging port (as Decky opens it)
+checks the entry added through Steam itself, with no restart.
 
     python3 tests/add_to_steam_test.py
 """
+import base64
+import contextlib
+import hashlib
 import importlib.util
+import io
+import json
 import os
 import shutil
+import socket
 import struct
 import subprocess
 import sys
-import time
 import tempfile
+import threading
+import time
 import zlib
 from pathlib import Path
 
@@ -86,6 +94,87 @@ with tempfile.TemporaryDirectory() as temporary:
           and entries[1]["LastPlayTime"] == 1760000000, "replacing the entry keeps what Steam set on it")
     check((grid / f"{expected}_hero.png").read_bytes() == b"a new hero", "and writes the new image")
     check(steam.up_to_date(home, dist, artwork), "after which there is nothing to do again")
+
+    # Through Steam's debugging port: a stand-in plays Steam's shared page.
+    live: set[int] = set()
+    calls: list[dict] = []
+
+    def serve(connection: socket.socket) -> None:
+        with connection:
+            data = b""
+            while b"\r\n\r\n" not in data:
+                data += connection.recv(65536)
+            head, data = data.split(b"\r\n\r\n", 1)
+            request = head.decode().split("\r\n")
+            if request[0].startswith("GET /json "):
+                body = json.dumps([
+                    {"title": "Steam Big Picture Mode", "url": "https://steamloopback.host/index.html?bigpicture"},
+                    {"title": "SharedJSContext", "url": "https://steamloopback.host/routes/library/home",
+                     "webSocketDebuggerUrl": f"ws://127.0.0.1:{port}/devtools/page/SHARED"}]).encode()
+                connection.sendall(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: "
+                                   + str(len(body)).encode() + b"\r\nConnection: close\r\n\r\n" + body)
+                return
+            key = next(line.split(":", 1)[1].strip() for line in request if line.lower().startswith("sec-websocket-key"))
+            accept = base64.b64encode(hashlib.sha1((key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").encode()).digest())
+            connection.sendall(b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
+                               b"Sec-WebSocket-Accept: " + accept + b"\r\n\r\n")
+
+            def read(size: int) -> bytes:
+                nonlocal data
+                while len(data) < size:
+                    data += connection.recv(65536)
+                chunk, data = data[:size], data[size:]
+                return chunk
+            first, second = read(2)
+            size = second & 0x7F
+            size = struct.unpack(">H", read(2))[0] if size == 126 else struct.unpack(">Q", read(8))[0] if size == 127 else size
+            mask = read(4)
+            message = json.loads(bytes(b ^ mask[i % 4] for i, b in enumerate(read(size))))
+            expression = message["params"]["expression"]
+            arguments = json.loads(expression[expression.rindex("})(") + 3:-1])
+            calls.append(arguments)
+            if arguments["keep"] in live:
+                value = {"appid": arguments["keep"], "added": False}
+            else:
+                live.difference_update(arguments["remove"])
+                live.add(3123456789)
+                value = {"appid": 3123456789, "added": True}
+            reply = json.dumps({"id": message["id"], "result": {"result": {"type": "object", "value": value}}}).encode()
+            connection.sendall(bytes([0x81, 126]) + struct.pack(">H", len(reply)) + reply)
+
+    server = socket.socket()
+    server.bind(("127.0.0.1", 0))
+    server.listen()
+    port = server.getsockname()[1]
+
+    def accept_all() -> None:
+        while True:
+            try:
+                connection, _ = server.accept()
+            except OSError:
+                return
+            serve(connection)
+    threading.Thread(target=accept_all, daemon=True).start()
+    steam.CEF = f"http://127.0.0.1:{port}"
+    os.environ["HOME"] = str(home)
+    live.add(expected)  # the entry written to shortcuts.vdf above is in Steam
+    printed = io.StringIO()
+    with contextlib.redirect_stdout(printed):
+        steam.main(["add-to-steam.py", str(dist), str(artwork)])
+    first_call = calls[-1] if calls else {}
+    check("no restart needed" in printed.getvalue() and live == {3123456789},
+          "with Decky's port the entry goes in through Steam, replacing the earlier one")
+    check(first_call.get("exe") == str(dist.resolve() / "fifastreet.sh") and first_call.get("dir") == str(dist.resolve())
+          and first_call.get("options") == "IR3_SHADER_DEBUG= %command%" and expected in first_call.get("remove", [])
+          and sorted(kind for _, kind in first_call.get("art", [])) == [0, 1, 2, 3],
+          "with its folder, launch options and four images")
+    check(json.loads((dist / ".steam-entry.json").read_text())["appid"] == 3123456789, "the id Steam gave is kept")
+    printed = io.StringIO()
+    with contextlib.redirect_stdout(printed):
+        steam.main(["add-to-steam.py", str(dist), str(artwork)])
+    check("already in Steam" in printed.getvalue() and calls[-1]["keep"] == 3123456789,
+          "a second run keeps the entry")
+    server.close()
 
 # Game Mode: "steam -shutdown" ends the running Steam and the session starts
 # a new one at once. Closing must return once the old one is gone.

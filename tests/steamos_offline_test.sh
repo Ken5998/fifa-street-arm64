@@ -93,7 +93,8 @@ cat > "$work/release.json" <<JSON
 JSON
 iso="$work/discs/FIFA Street (USA).iso"
 truncate -s 10M "$iso"
-export HOME="$home" RESTREET_RELEASE_API="file://$work/release.json"
+# (No Steam debugging port: the Steam entry is written to shortcuts.vdf.)
+export HOME="$home" RESTREET_RELEASE_API="file://$work/release.json" ADD_TO_STEAM_CEF="http://127.0.0.1:9"
 
 out="$(bash "$repo/steamos/restreet-offline.sh" "$iso" 2>&1)" || { echo "$out"; fail "the install"; }
 dir="$home/Games/ReStreet"

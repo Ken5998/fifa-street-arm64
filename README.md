@@ -42,7 +42,8 @@ Steam's Proton into `~/Games/ReStreet` (a second argument picks another
 folder; about 12 GB), retrying with the folders as drives R: and W: if the
 setup refuses Z:. Then it puts ReStreet's Linux launcher in
 `~/Games/ReStreet/Linux`, moves `online.json` aside and saves the launcher's
-"Play online" switch off, and adds **FIFA Street** to Steam. The Steam entry
+"Play online" switch off, and adds **FIFA Street** to Steam (with Decky
+Loader installed, without restarting Steam; see below). The Steam entry
 runs `restreet-launcher --play`, which starts the game through Proton with no
 launcher window, no server, friends or rooms. Run the script again to update
 to a newer ReStreet release. Settings (resolution, Direct3D 12 or Vulkan) are
@@ -124,9 +125,13 @@ the new patches change is recompiled.
 
 At the end it adds **FIFA Street** to the Steam library as a non-Steam game
 (native, no Proton) with its artwork, drawn from the box art, title screen
-and icon in ReStreet's repository. Steam is closed for a moment and started
-again, since it would otherwise overwrite the new entry; when the entry is
-already there it is left alone, launch options included.
+and icon in ReStreet's repository. With Decky Loader installed the entry
+goes in through Steam itself, as a Decky plugin adds one, at once and with no
+restart (through the debugging port Decky opens, 127.0.0.1:8080). Without
+Decky, Steam is closed for a moment and started again, since it would
+otherwise overwrite the new entry (in SteamOS's Game Mode it starts again by
+itself). When the entry is already there it is left alone, launch options
+included.
 
 Start the game from Steam: on ArmadaOS the handheld's controls reach a game
 only when Steam launches it. For the GPU driver, Armada Control >

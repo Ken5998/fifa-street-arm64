@@ -11,17 +11,27 @@ there would go in too).
 Running it again replaces the entry instead of adding a second one, and
 does nothing when the entry and the images are already there.
 
-Steam keeps the library in memory and writes it back when it closes, so a
-running Steam is closed first and started again afterwards.
+A running Steam keeps the library in memory and writes it back when it
+closes, so the entry goes in through Steam itself when it can: Decky Loader
+opens Steam's debugging port (127.0.0.1:8080), and through it the entry is
+added the way a Decky plugin adds one (SteamClient.Apps.AddShortcut), at
+once and without a restart. Without Decky, a running Steam is closed first,
+the entry written to shortcuts.vdf, and Steam started again.
 
 Needs only Python's standard library (ArmadaOS's own python3 is enough).
 """
+import base64
+import hashlib
+import json
 import os
 import shutil
+import socket
 import struct
 import subprocess
 import sys
 import time
+import urllib.parse
+import urllib.request
 import zlib
 from pathlib import Path
 
@@ -231,6 +241,165 @@ def add(home: Path, dist: Path, artwork: Path) -> int:
     return accounts
 
 
+# --- Through Steam itself (Decky's debugging port) ------------------------------
+# Decky Loader starts Steam with its Chromium debugger on this address; the
+# library code (SteamClient) lives in the "SharedJSContext" page.
+CEF = os.environ.get("ADD_TO_STEAM_CEF", "http://127.0.0.1:8080")
+SHARED_CONTEXTS = ("SharedJSContext", "Steam Shared Context presented by Valve™", "Steam", "SP")
+# SetCustomArtworkForApp's kinds for our images.
+ART_KINDS = (("capsule.png", 0), ("hero.png", 1), ("logo.png", 2), ("wide.png", 3))
+# Where the app id Steam gave the entry is kept, beside fifastreet.sh.
+RECORD = ".steam-entry.json"
+
+
+def steam_page() -> "str | None":
+    """The debugger address of Steam's shared page, or None (no Decky, or
+    Steam not running)."""
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    try:
+        with opener.open(CEF + "/json", timeout=3) as response:
+            pages = json.load(response)
+    except (OSError, ValueError):
+        return None
+    for page in pages:
+        url, title = page.get("url", ""), page.get("title", "")
+        if title in SHARED_CONTEXTS and ("steamloopback.host/routes/" in url or "steamloopback.host/index.html" in url):
+            return page.get("webSocketDebuggerUrl")
+    return next((p.get("webSocketDebuggerUrl") for p in pages if p.get("title") == "SharedJSContext"), None)
+
+
+def evaluate(page: str, expression: str, timeout: float = 30):
+    """Runs a JavaScript expression (awaiting a promise) in a debugger page
+    and returns its value: a minimal WebSocket client for one request."""
+    address = urllib.parse.urlparse(page)
+    with socket.create_connection((address.hostname, address.port or 80), timeout=timeout) as sock:
+        key = base64.b64encode(os.urandom(16)).decode()
+        sock.sendall((f"GET {address.path} HTTP/1.1\r\nHost: {address.netloc}\r\nUpgrade: websocket\r\n"
+                      f"Connection: Upgrade\r\nSec-WebSocket-Key: {key}\r\nSec-WebSocket-Version: 13\r\n\r\n").encode())
+        buffer = b""
+        while b"\r\n\r\n" not in buffer:
+            chunk = sock.recv(65536)
+            if not chunk:
+                raise ConnectionError("Steam closed the connection")
+            buffer += chunk
+        head, buffer = buffer.split(b"\r\n\r\n", 1)
+        if b" 101 " not in head.split(b"\r\n", 1)[0] + b" ":
+            raise ConnectionError("Steam refused the connection: " + head.split(b"\r\n", 1)[0].decode(errors="replace"))
+
+        def read(size: int) -> bytes:
+            nonlocal buffer
+            while len(buffer) < size:
+                chunk = sock.recv(65536)
+                if not chunk:
+                    raise ConnectionError("Steam closed the connection")
+                buffer += chunk
+            data, buffer = buffer[:size], buffer[size:]
+            return data
+
+        def send(opcode: int, payload: bytes) -> None:
+            size = len(payload)
+            header = bytes([0x80 | opcode])
+            if size < 126:
+                header += bytes([0x80 | size])
+            elif size < 1 << 16:
+                header += bytes([0x80 | 126]) + struct.pack(">H", size)
+            else:
+                header += bytes([0x80 | 127]) + struct.pack(">Q", size)
+            mask = os.urandom(4)
+            keystream = (mask * (size // 4 + 1))[:size]
+            masked = (int.from_bytes(payload, "big") ^ int.from_bytes(keystream, "big")).to_bytes(size, "big")
+            sock.sendall(header + mask + masked)
+
+        send(1, json.dumps({"id": 1, "method": "Runtime.evaluate", "params": {
+            "expression": expression, "awaitPromise": True, "returnByValue": True}}).encode())
+        message = b""
+        while True:
+            first, second = read(2)
+            size = second & 0x7F
+            if size == 126:
+                size = struct.unpack(">H", read(2))[0]
+            elif size == 127:
+                size = struct.unpack(">Q", read(8))[0]
+            mask = read(4) if second & 0x80 else b""
+            payload = read(size)
+            if mask:
+                payload = bytes(b ^ mask[i % 4] for i, b in enumerate(payload))
+            opcode = first & 0x0F
+            if opcode == 9:  # ping
+                send(10, payload)
+                continue
+            if opcode == 8:
+                raise ConnectionError("Steam closed the connection")
+            message += payload
+            if not first & 0x80:
+                continue
+            reply, message = json.loads(message), b""
+            if reply.get("id") != 1:
+                continue
+            send(8, b"")
+            result = reply.get("result", {})
+            if "exceptionDetails" in result or "error" in reply:
+                details = result.get("exceptionDetails", {})
+                raise RuntimeError(details.get("exception", {}).get("description") or details.get("text")
+                                   or str(reply.get("error")))
+            return result.get("result", {}).get("value")
+
+
+# Adds the entry through SteamClient, as a Decky plugin does: an entry with
+# the recorded id that is still there and unchanged is kept; earlier ones are
+# replaced, keeping their launch options.
+ADD_JS = """(async (a) => {
+  const apps = SteamClient.Apps, store = window.appStore;
+  const there = (id) => !!(id && store && store.GetAppOverviewByAppID(id));
+  if (a.keep && there(a.keep)) return { appid: a.keep, added: false };
+  for (const id of a.remove) if (there(id)) apps.RemoveShortcut(id);
+  const appid = await apps.AddShortcut(a.name, a.exe, a.dir, "");
+  if (!appid) throw new Error("Steam did not add the game");
+  apps.SetShortcutName(appid, a.name);
+  apps.SetShortcutExe(appid, '"' + a.exe + '"');
+  apps.SetShortcutStartDir(appid, '"' + a.dir + '"');
+  if (a.options && typeof apps.SetAppLaunchOptions === "function") apps.SetAppLaunchOptions(appid, a.options);
+  for (const [data, kind] of a.art) {
+    try { await apps.SetCustomArtworkForApp(appid, data, "png", kind); } catch (e) { /* artwork is a nicety */ }
+  }
+  return { appid, added: true };
+})(%s)"""
+
+
+def add_through_steam(page: str, home: Path, dist: Path, artwork: Path) -> bool:
+    """Adds (or keeps) the entry through Steam; True when it was added."""
+    exe = dist / "fifastreet.sh"
+    images = [(artwork / source, kind) for source, kind in ART_KINDS if (artwork / source).is_file()]
+    stamp = hashlib.sha256(str(exe).encode() + b"".join(path.read_bytes() for path, _ in images)).hexdigest()
+    record = dist / RECORD
+    try:
+        recorded = json.loads(record.read_text())
+    except (OSError, ValueError):
+        recorded = {}
+    remove, options = set(), ""
+    if isinstance(recorded.get("appid"), int):
+        remove.add(recorded["appid"])
+    for config in accounts_configs(home):
+        try:
+            entries = parse_vdf((config / "shortcuts.vdf").read_bytes())[0].get("shortcuts", {}).values()
+        except (OSError, ValueError, IndexError):
+            continue
+        for entry in entries:
+            if isinstance(entry, dict) and is_ours(entry, f'"{exe}"'):
+                if isinstance(field(entry, "appid"), int):
+                    remove.add(field(entry, "appid") & 0xFFFFFFFF)
+                options = options or field(entry, "LaunchOptions") or ""
+    keep = recorded.get("appid") if recorded.get("stamp") == stamp else None
+    arguments = {"name": NAME, "exe": str(exe), "dir": str(dist), "options": options, "keep": keep,
+                 "remove": sorted(remove),
+                 "art": [[base64.b64encode(path.read_bytes()).decode(), kind] for path, kind in images]}
+    result = evaluate(page, ADD_JS % json.dumps(arguments))
+    if not isinstance(result, dict) or not isinstance(result.get("appid"), int):
+        raise RuntimeError(f"unexpected answer from Steam: {result!r}")
+    record.write_text(json.dumps({"appid": result["appid"], "stamp": stamp}) + "\n")
+    return bool(result.get("added"))
+
+
 def main(argv: list[str]) -> int:
     if len(argv) != 3:
         print(__doc__, file=sys.stderr)
@@ -241,6 +410,14 @@ def main(argv: list[str]) -> int:
     home = Path.home()
     if not steam_roots(home):
         sys.exit("error: Steam is not set up for this user: start it and sign in once")
+    page = steam_page()
+    if page:
+        try:
+            added = add_through_steam(page, home, dist, artwork)
+            print(f"Added {NAME} to Steam, no restart needed" if added else f"{NAME} is already in Steam")
+            return 0
+        except (OSError, RuntimeError, ValueError) as error:
+            print(f"Could not add {NAME} through Steam ({error}): writing Steam's files instead")
     if up_to_date(home, dist, artwork):
         print(f"{NAME} is already in Steam with its artwork")
         return 0
